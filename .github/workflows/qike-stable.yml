@@ -14,9 +14,9 @@ concurrency:
   group: qike-stable-release
   cancel-in-progress: false
 env:
-  QIKE_FLOOR: edba3eb7eb296e6f91f5c6a366fae5a0e094a958
-  QIKE_BASE: f53641e53c8da5efd959595c1eac696bdc0a3a57
-  QIKE_CUSTOM: fd7eb7c1f28c96fb30bbf6d72ff6e3dbd9940c47
+  QIKE_FLOOR: aa5d53fe81509314f371d53e3b3aa6495ac88b00
+  QIKE_DISPLAY: c12296f982757c8d71fab22ecc0118c58f762e1c6b88bc3ce43c9ac2c92d153c
+  QIKE_CUSTOM: 0ff5f0ccd0b1f272d08f6784dec458faa71cf293
   QIKE_PREPARE: |
     git fetch --no-tags https://github.com/qian-1987/sub2api.git "$QIKE_CUSTOM"
     if [[ "$UPSTREAM_TAG" == verify ]]; then
@@ -28,9 +28,16 @@ env:
       test "$(cat backend/cmd/server/VERSION)" = "$VERSION"
     fi
     git restore --source="$GITHUB_SHA" --staged --worktree -- .github/workflows
-    git diff --binary "$QIKE_BASE" "$QIKE_CUSTOM" > "$RUNNER_TEMP/qike.patch"
+    # Replay production deltas only. Keep the fork workflow from main.
+    git diff --binary --full-index "$QIKE_FLOOR" "$QIKE_CUSTOM" -- . ':(exclude).github/workflows' > "$RUNNER_TEMP/qike.patch"
+    git show "$GITHUB_SHA:qike-display.patch" > "$RUNNER_TEMP/display.patch"
+    echo "$QIKE_DISPLAY  $RUNNER_TEMP/display.patch" | sha256sum -c -
     git apply --index --3way "$RUNNER_TEMP/qike.patch"
+    git apply --index --3way "$RUNNER_TEMP/display.patch"
     git diff --cached --check
+    grep -Fq "['gpt-6.3-astra', 'GPT-6.3 Astra']" frontend/src/components/admin/channel/modelDisplayName.ts
+    grep -Fq 'qikePlazaReference(modelName)' backend/internal/service/model_plaza_service.go
+    test "$(cat backend/cmd/server/VERSION)" = "$VERSION"
     test -f backend/internal/service/payment_auto_unlock.go
 jobs:
   discover:
@@ -48,13 +55,13 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$VERIFY_CURRENT" == true ]]; then
-            printf 'version=0.2.26\ntag=verify\n' >> "$GITHUB_OUTPUT"
+            printf 'version=0.2.28\ntag=verify\n' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           tag=$(gh api repos/Wei-Shaw/sub2api/releases/latest --jq 'select(.draft == false and .prerelease == false) | .tag_name')
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version=${tag#v}
-          if [[ "$version" == 0.2.26 || "$(printf '0.2.26\n%s\n' "$version" | sort -V | tail -1)" != "$version" ]]; then
+          if [[ "$version" == 0.2.28 || "$(printf '0.2.28\n%s\n' "$version" | sort -V | tail -1)" != "$version" ]]; then
             printf 'Existing deployment is at or above %s\n' "$tag"
             exit 0
           fi
@@ -78,6 +85,18 @@ jobs:
           persist-credentials: false
       - name: Apply the production customizations
         run: bash -euo pipefail -c "$QIKE_PREPARE"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Check displayed names and unchanged API identifiers
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@9 --activate
+          pnpm install --frozen-lockfile
+          NO_COLOR=1 pnpm exec vitest run src/views/admin/__tests__/ChannelsView.modelSync.spec.ts --reporter=verbose | tee "$RUNNER_TEMP/qike-ui.log"
+          grep -Fq 'shows official names while saving model ID gpt-6.3-astra' "$RUNNER_TEMP/qike-ui.log"
       - uses: actions/setup-go@v6
         with:
           go-version-file: backend/go.mod
@@ -89,6 +108,9 @@ jobs:
           go test -v -tags unit ./internal/handler ./internal/service ./internal/pkg/apicompat ./internal/pkg/openai ./internal/service/openai_ws_v2 -run 'TestNormalizeCodex|TestCodexCallOutputGate|Test.*PaymentAutoUnlock|Test.*CacheTTL|Test.*Qike|Test.*CacheUsage|Test.*GrokSearch' -count=1 | tee "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestNormalizeCodex' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: Test.*PaymentAutoUnlock' "$RUNNER_TEMP/qike-test.log"
+          grep -q '^--- PASS: TestQikePlazaReference ' "$RUNNER_TEMP/qike-test.log"
+          grep -q '^--- PASS: TestQikePlazaReferenceSeparateFromPaid ' "$RUNNER_TEMP/qike-test.log"
+          git diff --exit-code
       - name: Build and package the tested image
         run: |
           set -euo pipefail
@@ -96,13 +118,13 @@ jobs:
           upstream=$(git rev-parse HEAD)
           migrations=$(git rev-parse "$tree:backend/migrations")
           image="sub2api:qike-stable-$VERSION"
-          docker build --platform linux/amd64 --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$upstream-qike" --build-arg "GOPROXY=https://proxy.golang.org,direct" --build-arg "GOSUMDB=sum.golang.org" --label "org.opencontainers.image.revision=$upstream" --label "online.qike.migrations=$migrations" --label "online.qike.tree=$tree" --tag "$image" .
+          docker build --platform linux/amd64 --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$upstream-qike" --build-arg "GOPROXY=https://proxy.golang.org,direct" --build-arg "GOSUMDB=sum.golang.org" --label "org.opencontainers.image.revision=$upstream" --label "online.qike.migrations=$migrations" --label "online.qike.tree=$tree" --label "online.qike.display=$QIKE_DISPLAY" --tag "$image" .
           mkdir "$RUNNER_TEMP/qike-release"
           cd "$RUNNER_TEMP/qike-release"
           docker save "$image" | gzip -1 > qike-image.tar.gz
           sha=$(sha256sum qike-image.tar.gz | cut -d' ' -f1)
           image_id=$(docker image inspect --format '{{.Id}}' "$image")
-          jq -n --arg version "$VERSION" --arg upstream "$upstream" --arg tree "$tree" --arg migrations "$migrations" --arg image "$image" --arg image_id "$image_id" --arg sha256 "$sha" --arg run "$GITHUB_RUN_ID" '{version:$version,upstream:$upstream,tree:$tree,migrations:$migrations,image:$image,image_id:$image_id,sha256:$sha256,run:$run}' > manifest.json
+          jq -n --arg version "$VERSION" --arg upstream "$upstream" --arg tree "$tree" --arg migrations "$migrations" --arg image "$image" --arg image_id "$image_id" --arg sha256 "$sha" --arg run "$GITHUB_RUN_ID" --arg display "$QIKE_DISPLAY" --arg workflow "$GITHUB_SHA" '{version:$version,upstream:$upstream,tree:$tree,migrations:$migrations,image:$image,image_id:$image_id,sha256:$sha256,run:$run,display:$display,workflow:$workflow}' > manifest.json
       - uses: actions/upload-artifact@v6
         with:
           name: qike-candidate
@@ -134,6 +156,8 @@ jobs:
           bash -euo pipefail -c "$QIKE_PREPARE"
           bundle="$RUNNER_TEMP/qike-release"
           tree=$(git write-tree)
+          test "$GITHUB_SHA" = "$(jq -er .workflow "$bundle/manifest.json")"
+          test "$QIKE_DISPLAY" = "$(jq -er .display "$bundle/manifest.json")"
           test "$tree" = "$(jq -er .tree "$bundle/manifest.json")"
           test "$(git rev-parse HEAD)" = "$(jq -er .upstream "$bundle/manifest.json")"
           test "$(sha256sum "$bundle/qike-image.tar.gz" | cut -d' ' -f1)" = "$(jq -er .sha256 "$bundle/manifest.json")"
@@ -141,6 +165,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           source_date=$(git show -s --format=%cI HEAD)
           commit=$(GIT_AUTHOR_DATE="$source_date" GIT_COMMITTER_DATE="$source_date" git commit-tree "$tree" -p "$GITHUB_SHA" -p HEAD -m "Qike stable $UPSTREAM_TAG")
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           git push origin "$commit:refs/heads/qike-stable/$UPSTREAM_TAG"
           release="qike-$UPSTREAM_TAG"
           draft=$(gh release view "$release" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
