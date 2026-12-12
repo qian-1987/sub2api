@@ -1584,15 +1584,28 @@ func ChatUsageToResponsesUsage(usage *ChatUsage) *ResponsesUsage {
 		out.TotalTokens = out.InputTokens + out.OutputTokens
 	}
 	if usage.PromptTokensDetails != nil && (usage.PromptTokensDetails.CachedTokens > 0 ||
-		usage.PromptTokensDetails.CacheCreationTokens > 0 || usage.PromptTokensDetails.CacheWriteTokens > 0) {
+		usage.PromptTokensDetails.CacheCreationTokens > 0 || usage.PromptTokensDetails.CacheWriteTokens > 0 || usage.PromptTokensDetails.CacheWriteTokensDetails != nil ||
+		usage.PromptTokensDetails.cacheWriteTokensPresent || usage.PromptTokensDetails.cacheWriteTokensExplicitZero || usage.PromptTokensDetails.cacheCreationTokensExplicitZero) {
 		out.InputTokensDetails = &ResponsesInputTokensDetails{
-			CachedTokens:        usage.PromptTokensDetails.CachedTokens,
-			CacheCreationTokens: usage.PromptTokensDetails.CacheCreationTokens,
-			CacheWriteTokens:    usage.PromptTokensDetails.CacheWriteTokens,
+			cacheWriteTokensExplicitZero:    usage.PromptTokensDetails.cacheWriteTokensExplicitZero,
+			cacheCreationTokensExplicitZero: usage.PromptTokensDetails.cacheCreationTokensExplicitZero,
+			CachedTokens:                    usage.PromptTokensDetails.CachedTokens,
+			CacheCreationTokens:             usage.PromptTokensDetails.CacheCreationTokens,
+			CacheWriteTokens:                usage.PromptTokensDetails.CacheWriteTokens,
+			CacheWriteTokensDetails:         usage.PromptTokensDetails.CacheWriteTokensDetails,
 		}
+		details := usage.PromptTokensDetails
 		if out.CacheCreationInputTokens == 0 {
 			out.InputTokensDetails.CacheCreationTokens = 0
 			out.InputTokensDetails.CacheWriteTokens = 0
+		}
+		if details.cacheWriteTokensPresent && !details.cacheWriteTokensExplicitZero && details.CacheWriteTokens <= 0 {
+			// A present null/negative canonical value blocks a legacy alias, but
+			// must not manufacture an explicit zero in a downstream stream.
+			out.InputTokensDetails.cacheCreationTokensExplicitZero = false
+		}
+		if _, _, ok := details.CacheWriteTokensDetails.Counts(out.CacheCreationInputTokens); !ok {
+			out.InputTokensDetails.CacheWriteTokensDetails = nil
 		}
 	}
 	return out
