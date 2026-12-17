@@ -1,0 +1,331 @@
+diff --git a/backend/internal/service/batch_image_worker_runtime.go b/backend/internal/service/batch_image_worker_runtime.go
+index f5373cb6d60f79a86405e99cdb1a6d02095adc4e..e5e4480543dcb9b301448787c9e30d0767d7d867 100644
+--- a/backend/internal/service/batch_image_worker_runtime.go
++++ b/backend/internal/service/batch_image_worker_runtime.go
+@@ -57,7 +57,9 @@ func ProvideBatchImageWorkerRuntime(
+ 		StaleAfter: NewBatchImageWorkerOptionsFromConfig(cfg).StaleActiveAfter,
+ 		Limit:      NewBatchImageWorkerOptionsFromConfig(cfg).RecoverLimit,
+ 	}
+-	runtime.Start()
++	if !qikeBridge() {
++		runtime.Start()
++	}
+ 	return runtime
+ }
+ 
+diff --git a/backend/internal/service/qike_bluegreen_test.go b/backend/internal/service/qike_bluegreen_test.go
+new file mode 100644
+index 0000000000000000000000000000000000000000..17929689c118050698052946941d53c37a8f97b4
+--- /dev/null
++++ b/backend/internal/service/qike_bluegreen_test.go
+@@ -0,0 +1,29 @@
++//go:build unit
++
++package service
++
++import (
++	"context"
++	"testing"
++)
++
++type qikeSlotProbe struct {
++	ConcurrencyCache
++	calls int
++}
++
++func (p *qikeSlotProbe) CleanupStaleProcessSlots(context.Context, string) error {
++	p.calls++
++	return nil
++}
++
++func TestQikeBlueGreen(t *testing.T) {
++	for _, role := range []string{"bridge", "primary", ""} {
++		t.Setenv("QIKE_BLUEGREEN_ROLE", role)
++		cache := &qikeSlotProbe{}
++		ProvideConcurrencyService(cache, nil, nil)
++		if (cache.calls > 0) != (role == "") || qikeBridge() != (role == "bridge") {
++			t.Fatalf("role %q: unsafe scheduling or Redis startup cleanup", role)
++		}
++	}
++}
+diff --git a/backend/internal/service/wire.go b/backend/internal/service/wire.go
+index 97ca115e4e2bca82b123eae68baa4e2f8299f0e1..c15be3cc84a39f68a2db5b817f2a6a4b011d5f25 100644
+--- a/backend/internal/service/wire.go
++++ b/backend/internal/service/wire.go
+@@ -107,7 +107,9 @@ func ProvideBatchImageModelPricingResolver(resolver *ModelPricingResolver) *Batc
+ 
+ func ProvideBatchImageCleanupService(repo BatchImageRepository, accountRepo AccountRepository, cfg *config.Config) *BatchImageCleanupService {
+ 	svc := NewBatchImageCleanupService(repo, accountRepo, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -147,7 +149,9 @@ func ProvideTokenRefreshService(
+ 	// 调用侧显式注入后台刷新策略，避免策略漂移
+ 	svc.SetRefreshPolicy(DefaultBackgroundRefreshPolicy())
+ 	svc.SetAccountRuntimeBlocker(runtimeBlocker)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -221,7 +225,9 @@ func ProvideOpenAIQuotaAutoResetService(
+ 		settingService,
+ 		leaderLock,
+ 	)
+-	service.Start()
++	if !qikeBridge() {
++		service.Start()
++	}
+ 	return service
+ }
+ 
+@@ -339,7 +345,9 @@ func ProvideCNProviderBalanceCheckService(
+ 		minutes = cfg.Gateway.CNProviders.BalanceCheckIntervalMinutes
+ 	}
+ 	svc := NewCNProviderBalanceCheckService(accountRepo, balanceService, quotaService, cfg, time.Duration(minutes)*time.Minute)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -394,21 +402,27 @@ func ProvideDashboardAggregationService(repo DashboardAggregationRepository, tim
+ 	svc := NewDashboardAggregationService(repo, timingWheel, cfg)
+ 	svc.settingRepo = settingRepo
+ 	svc.SetLeaderLock(lockCache, db)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+ // ProvideUsageCleanupService 创建并启动使用记录清理任务服务
+ func ProvideUsageCleanupService(repo UsageCleanupRepository, timingWheel *TimingWheelService, dashboardAgg *DashboardAggregationService, cfg *config.Config) *UsageCleanupService {
+ 	svc := NewUsageCleanupService(repo, timingWheel, dashboardAgg, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+ // ProvideAccountExpiryService creates and starts AccountExpiryService.
+ func ProvideAccountExpiryService(accountRepo AccountRepository) *AccountExpiryService {
+ 	svc := NewAccountExpiryService(accountRepo, time.Minute)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -420,7 +434,9 @@ func ProvideOpenAICodexVersionSyncService(
+ 	githubClient GitHubReleaseClient,
+ ) *OpenAICodexVersionSyncService {
+ 	svc := NewOpenAICodexVersionSyncService(settingRepo, settingService, githubClient, openAICodexVersionSyncInterval)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -432,14 +448,18 @@ func ProvideClaudeCodeVersionSyncService(
+ 	githubClient GitHubReleaseClient,
+ ) *ClaudeCodeVersionSyncService {
+ 	svc := NewClaudeCodeVersionSyncService(settingRepo, settingService, githubClient, claudeCodeVersionSyncInterval)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+ // ProvideProxyExpiryService creates and starts ProxyExpiryService.
+ func ProvideProxyExpiryService(proxyRepo ProxyRepository) *ProxyExpiryService {
+ 	svc := NewProxyExpiryService(proxyRepo, time.Minute)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -449,7 +469,9 @@ func ProvideSubscriptionExpiryService(userSubRepo UserSubscriptionRepository, se
+ 	svc.SetSettingRepository(settingRepo)
+ 	svc.SetNotificationEmailService(notificationEmailService)
+ 	svc.SetLeaderLock(lockCache, db)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -473,8 +495,12 @@ func ProvideDeferredService(accountRepo AccountRepository, timingWheel *TimingWh
+ // ProvideConcurrencyService creates ConcurrencyService and starts slot cleanup worker.
+ func ProvideConcurrencyService(cache ConcurrencyCache, accountRepo AccountRepository, cfg *config.Config) *ConcurrencyService {
+ 	svc := NewConcurrencyService(cache)
+-	if err := svc.CleanupStaleProcessSlots(context.Background()); err != nil {
+-		logger.LegacyPrintf("service.concurrency", "Warning: startup cleanup stale process slots failed: %v", err)
++	// During a handoff the other process still owns live Redis slots.
++	// Leave expiry to the existing TTL and periodic cleanup worker.
++	if !qikeSharedSlots() {
++		if err := svc.CleanupStaleProcessSlots(context.Background()); err != nil {
++			logger.LegacyPrintf("service.concurrency", "Warning: startup cleanup stale process slots failed: %v", err)
++		}
+ 	}
+ 	if cfg != nil {
+ 		svc.SetAccountLoadBatchCacheTTL(time.Duration(cfg.Gateway.Scheduling.LoadBatchCacheTTLMS) * time.Millisecond)
+@@ -501,7 +527,9 @@ func ProvideSchedulerSnapshotService(
+ 	cfg *config.Config,
+ ) *SchedulerSnapshotService {
+ 	svc := NewSchedulerSnapshotService(cache, outboxRepo, accountRepo, groupRepo, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -541,7 +569,9 @@ func ProvideOpsMetricsCollector(
+ 	cfg *config.Config,
+ ) *OpsMetricsCollector {
+ 	collector := NewOpsMetricsCollector(opsRepo, settingRepo, accountRepo, concurrencyService, db, redisClient, cfg)
+-	collector.Start()
++	if !qikeBridge() {
++		collector.Start()
++	}
+ 	return collector
+ }
+ 
+@@ -554,7 +584,9 @@ func ProvideOpsAggregationService(
+ 	cfg *config.Config,
+ ) *OpsAggregationService {
+ 	svc := NewOpsAggregationService(opsRepo, settingRepo, db, redisClient, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -568,7 +600,9 @@ func ProvideOpsAlertEvaluatorService(
+ 	proxyRepo ProxyRepository,
+ ) *OpsAlertEvaluatorService {
+ 	svc := NewOpsAlertEvaluatorService(opsService, opsRepo, emailService, redisClient, cfg, proxyRepo)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -587,7 +621,9 @@ func ProvideOpsCleanupService(
+ 	opsService *OpsService,
+ ) *OpsCleanupService {
+ 	svc := NewOpsCleanupService(opsRepo, db, redisClient, cfg, channelMonitorSvc, settingRepo)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	if opsService != nil {
+ 		opsService.SetCleanupReloader(svc)
+ 	}
+@@ -644,7 +680,9 @@ func ProvideSystemOperationLockService(repo IdempotencyRepository, cfg *config.C
+ 
+ func ProvideIdempotencyCleanupService(repo IdempotencyRepository, cfg *config.Config) *IdempotencyCleanupService {
+ 	svc := NewIdempotencyCleanupService(repo, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -672,7 +710,9 @@ func ProvideScheduledTestRunnerService(
+ 	cfg *config.Config,
+ ) *ScheduledTestRunnerService {
+ 	svc := NewScheduledTestRunnerService(planRepo, scheduledSvc, accountTestSvc, rateLimitSvc, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -685,7 +725,9 @@ func ProvideOpsScheduledReportService(
+ 	cfg *config.Config,
+ ) *OpsScheduledReportService {
+ 	svc := NewOpsScheduledReportService(opsService, userService, emailService, redisClient, cfg)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -737,7 +779,9 @@ func ProvideBackupService(
+ ) *BackupService {
+ 	svc := NewBackupService(settingRepo, cfg, encryptor, storeFactory, dumper)
+ 	svc.SetLeaderLock(lockCache, db)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -1037,7 +1081,9 @@ func ProvidePaymentService(entClient *dbent.Client, registry *payment.Registry,
+ func ProvidePaymentOrderExpiryService(paymentSvc *PaymentService, lockCache LeaderLockCache, db *sql.DB) *PaymentOrderExpiryService {
+ 	svc := NewPaymentOrderExpiryService(paymentSvc, 60*time.Second)
+ 	svc.SetLeaderLock(lockCache, db)
+-	svc.Start()
++	if !qikeBridge() {
++		svc.Start()
++	}
+ 	return svc
+ }
+ 
+@@ -1073,7 +1119,9 @@ func ProvideChannelMonitorRunner(
+ 		svc.SetScheduler(r)
+ 		svc.SetQuotaFetcher(quotaFetcher)
+ 	}
+-	r.Start()
++	if !qikeBridge() {
++		r.Start()
++	}
+ 	return r
+ }
+ 
+@@ -1093,7 +1141,9 @@ func ProvideChannelMonitorV2Aggregator(repo ChannelMonitorV2Repository, db *sql.
+ 	if os.Getenv("CHANNEL_MONITOR_V2_DISABLE_AGGREGATOR") == "1" {
+ 		return aggregator
+ 	}
+-	aggregator.Start()
++	if !qikeBridge() {
++		aggregator.Start()
++	}
+ 	return aggregator
+ }
+ 
+@@ -1104,3 +1154,11 @@ func ProvideClaudeResetCreditService(accounts AccountRepository, tokens *ClaudeT
+ 	s.ConfigureRedemption(idem, locks)
+ 	return s
+ }
++
++// The bridge serves requests and flushes its own writes. Only the primary
++// starts periodic jobs and consumes scheduler events.
++func qikeBridge() bool { return os.Getenv("QIKE_BLUEGREEN_ROLE") == "bridge" }
++
++func qikeSharedSlots() bool {
++	return qikeBridge() || os.Getenv("QIKE_BLUEGREEN_ROLE") == "primary"
++}

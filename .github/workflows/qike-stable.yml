@@ -17,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 env:
   QIKE_FLOOR: aa5d53fe81509314f371d53e3b3aa6495ac88b00
+  QIKE_BLUEGREEN: 78dc3868c624d625a735d59cb2a4cc3d7053feec0a24e7d7d4469cd88ff4d664
   QIKE_DISPLAY: c12296f982757c8d71fab22ecc0118c58f762e1c6b88bc3ce43c9ac2c92d153c
   QIKE_CUSTOM: 0ff5f0ccd0b1f272d08f6784dec458faa71cf293
   QIKE_PREPARE: |
@@ -36,6 +37,9 @@ env:
     echo "$QIKE_DISPLAY  $RUNNER_TEMP/display.patch" | sha256sum -c -
     git apply --index --3way "$RUNNER_TEMP/qike.patch"
     git apply --index --3way "$RUNNER_TEMP/display.patch"
+    git show "$GITHUB_SHA:qike-bluegreen.patch" > "$RUNNER_TEMP/bluegreen.patch"
+    echo "$QIKE_BLUEGREEN  $RUNNER_TEMP/bluegreen.patch" | sha256sum -c -
+    git apply --index "$RUNNER_TEMP/bluegreen.patch"
     git diff --cached --check
     grep -Fq "['gpt-6.3-astra', 'GPT-6.3 Astra']" frontend/src/components/admin/channel/modelDisplayName.ts
     grep -Fq 'qikePlazaReference(modelName)' backend/internal/service/model_plaza_service.go
@@ -48,21 +52,22 @@ jobs:
     outputs:
       version: ${{ steps.release.outputs.version }}
       tag: ${{ steps.release.outputs.tag }}
+      test_only: ${{ steps.release.outputs.test_only }}
     steps:
       - name: Find the latest official stable release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERIFY_CURRENT: ${{ inputs.verify_current }}
+          VERIFY_CURRENT: ${{ inputs.verify_current || (github.event_name == 'push' && startsWith(github.event.head_commit.message, '[qike-bg-test]')) }}
         run: |
           set -euo pipefail
-          if [[ "$VERIFY_CURRENT" == true ]]; then
-            printf 'version=0.2.28\ntag=verify\n' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
           tag=$(gh api repos/Wei-Shaw/sub2api/releases/latest --jq 'select(.draft == false and .prerelease == false) | .tag_name')
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           version=${tag#v}
+          if [[ "$VERIFY_CURRENT" == true ]]; then
+            printf 'version=%s\ntag=%s\ntest_only=true\n' "$version" "$tag" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ "$version" == 0.2.28 || "$(printf '0.2.28\n%s\n' "$version" | sort -V | tail -1)" != "$version" ]]; then
             printf 'Existing deployment is at or above %s\n' "$tag"
             exit 0
@@ -80,6 +85,7 @@ jobs:
     env:
       UPSTREAM_TAG: ${{ needs.discover.outputs.tag }}
       VERSION: ${{ needs.discover.outputs.version }}
+      QIKE_TEST_ONLY: ${{ needs.discover.outputs.test_only }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -112,6 +118,7 @@ jobs:
           grep -q '^--- PASS: Test.*PaymentAutoUnlock' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestQikePlazaReference ' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestQikePlazaReferenceSeparateFromPaid ' "$RUNNER_TEMP/qike-test.log"
+          grep -q '^--- PASS: TestQikeBlueGreen ' "$RUNNER_TEMP/qike-test.log"
           git diff --exit-code
       - name: Build and package the tested image
         run: |
@@ -120,13 +127,14 @@ jobs:
           upstream=$(git rev-parse HEAD)
           migrations=$(git rev-parse "$tree:backend/migrations")
           image="sub2api:qike-stable-$VERSION"
-          docker build --platform linux/amd64 --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$upstream-qike" --build-arg "GOPROXY=https://proxy.golang.org,direct" --build-arg "GOSUMDB=sum.golang.org" --label "org.opencontainers.image.revision=$upstream" --label "online.qike.migrations=$migrations" --label "online.qike.tree=$tree" --label "online.qike.display=$QIKE_DISPLAY" --tag "$image" .
+          if [[ "$QIKE_TEST_ONLY" == true ]]; then image="sub2api:qike-bg-check-$GITHUB_RUN_ID"; fi
+          docker build --platform linux/amd64 --build-arg "VERSION=$VERSION" --build-arg "COMMIT=$upstream-qike" --build-arg "GOPROXY=https://proxy.golang.org,direct" --build-arg "GOSUMDB=sum.golang.org" --label "org.opencontainers.image.revision=$upstream" --label "online.qike.migrations=$migrations" --label "online.qike.tree=$tree" --label "online.qike.bluegreen=$QIKE_BLUEGREEN" --label "online.qike.display=$QIKE_DISPLAY" --tag "$image" .
           mkdir "$RUNNER_TEMP/qike-release"
           cd "$RUNNER_TEMP/qike-release"
           docker save "$image" | gzip -1 > qike-image.tar.gz
           sha=$(sha256sum qike-image.tar.gz | cut -d' ' -f1)
           image_id=$(docker image inspect --format '{{.Id}}' "$image")
-          jq -n --arg version "$VERSION" --arg upstream "$upstream" --arg tree "$tree" --arg migrations "$migrations" --arg image "$image" --arg image_id "$image_id" --arg sha256 "$sha" --arg run "$GITHUB_RUN_ID" --arg display "$QIKE_DISPLAY" --arg workflow "$GITHUB_SHA" '{version:$version,upstream:$upstream,tree:$tree,migrations:$migrations,image:$image,image_id:$image_id,sha256:$sha256,run:$run,display:$display,workflow:$workflow}' > manifest.json
+          jq -n --arg version "$VERSION" --arg upstream "$upstream" --arg tree "$tree" --arg migrations "$migrations" --arg image "$image" --arg image_id "$image_id" --arg sha256 "$sha" --arg run "$GITHUB_RUN_ID" --arg bluegreen "$QIKE_BLUEGREEN" --arg display "$QIKE_DISPLAY" --arg workflow "$GITHUB_SHA" '{version:$version,upstream:$upstream,tree:$tree,migrations:$migrations,image:$image,image_id:$image_id,sha256:$sha256,run:$run,bluegreen:$bluegreen,display:$display,workflow:$workflow}' > manifest.json
       - uses: actions/upload-artifact@v6
         with:
           name: qike-candidate
@@ -135,13 +143,14 @@ jobs:
           retention-days: 5
   publish:
     needs: [discover, build]
-    if: needs.discover.outputs.tag != 'verify'
+    if: needs.discover.outputs.test_only != 'true' && needs.discover.outputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       UPSTREAM_TAG: ${{ needs.discover.outputs.tag }}
       VERSION: ${{ needs.discover.outputs.version }}
+      QIKE_TEST_ONLY: ${{ needs.discover.outputs.test_only }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -159,6 +168,7 @@ jobs:
           bundle="$RUNNER_TEMP/qike-release"
           tree=$(git write-tree)
           test "$GITHUB_SHA" = "$(jq -er .workflow "$bundle/manifest.json")"
+          test "$QIKE_BLUEGREEN" = "$(jq -er .bluegreen "$bundle/manifest.json")"
           test "$QIKE_DISPLAY" = "$(jq -er .display "$bundle/manifest.json")"
           test "$tree" = "$(jq -er .tree "$bundle/manifest.json")"
           test "$(git rev-parse HEAD)" = "$(jq -er .upstream "$bundle/manifest.json")"
