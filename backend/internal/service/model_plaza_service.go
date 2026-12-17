@@ -357,6 +357,10 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 	if cached, ok := memo[modelName]; ok {
 		return cached
 	}
+	if price := qikePlazaReference(modelName); price != nil {
+		memo[modelName] = price
+		return price
+	}
 	var result *PlazaOfficialPricing
 	if mp, err := s.billingService.GetModelPricing(modelName); err == nil && mp != nil {
 		result = &PlazaOfficialPricing{
@@ -383,4 +387,42 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 	}
 	memo[modelName] = result
 	return result
+}
+
+// qikePlazaReference applies OpenAI Standard reference rates to the plaza only.
+// Reviewed 2026-12-12. Remove the overrides once the catalog supplies both tiers.
+// https://developers.openai.com/api/docs/models/gpt-5.6-sol
+// https://developers.openai.com/api/docs/models/gpt-6.3-astra
+func qikePlazaReference(model string) *PlazaOfficialPricing {
+	const boundary = 272000
+	// The API uses USD per token. The published rates below are per million.
+	perToken := func(v float64) *float64 { p := v / 1e6; return &p }
+	tier := func(input, output, read, write30m, write12h float64) PricingInterval {
+		return PricingInterval{
+			InputPrice: perToken(input), OutputPrice: perToken(output),
+			CacheReadPrice: perToken(read), CacheWritePrice: perToken(write30m),
+			CacheWrite12hPrice: perToken(write12h),
+		}
+	}
+	var base, extended PricingInterval
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "gpt-5.6", "gpt-5.6-sol":
+		base = tier(5, 30, 0.50, 6.25, 12.50)
+		extended = tier(10, 45, 1, 12.50, 25)
+	case "gpt-6.3-astra":
+		base = tier(8, 40, 0.40, 10, 20)
+		extended = tier(16, 60, 0.80, 20, 40)
+	default:
+		return nil
+	}
+	limit := boundary
+	base.MaxTokens = &limit
+	extended.MinTokens = boundary
+	extended.SortOrder = 1
+	return &PlazaOfficialPricing{
+		InputPrice: base.InputPrice, OutputPrice: base.OutputPrice,
+		CacheReadPrice: base.CacheReadPrice, CacheWritePrice: base.CacheWritePrice,
+		CacheWrite12hPrice: base.CacheWrite12hPrice,
+		Intervals:          []PricingInterval{base, extended},
+	}
 }
