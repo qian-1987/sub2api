@@ -41,7 +41,8 @@ func countGrokNativeSearchCallsFromSSEBody(body string) int {
 	}
 	seen := make(map[string]struct{})
 	total := 0
-	forEachOpenAISSEDataPayload(body, func(data []byte) {
+	forEachOpenAISSEFrame(body, func(eventType string, data []byte) {
+		data = []byte(openAICompatPayloadWithEventType(string(data), eventType))
 		total += countGrokNativeSearchCallsInSSEDataDedup(data, seen)
 		total = grokSearchCountWithTerminalUsage(total, data)
 	})
@@ -77,8 +78,10 @@ func grokSearchCountFromUsage(usage gjson.Result) (int, bool) {
 func grokSearchCountWithTerminalUsage(total int, data []byte) int {
 	switch strings.TrimSpace(gjson.GetBytes(data, "type").String()) {
 	case "response.completed", "response.incomplete", "response.done":
-		if n, ok := grokSearchCountFromUsage(gjson.GetBytes(data, "response.usage")); ok {
-			return n
+		for _, path := range []string{"response.usage", "usage"} {
+			if n, ok := grokSearchCountFromUsage(gjson.GetBytes(data, path)); ok {
+				return n
+			}
 		}
 	}
 	return total

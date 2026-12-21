@@ -169,6 +169,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
+	var overloadPacer qikeOverloadPacer
 	profitVetoCount := 0
 	failedAccountIDs := make(map[int64]struct{})
 	sameAccountRetryCount := make(map[int64]int)
@@ -480,7 +481,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						zap.Int("switch_count", switchCount),
 						zap.Int("max_switches", maxAccountSwitches),
 					}, failoverErr)
+					delay := overloadPacer.delay(c.Request.Context(), failoverErr.StatusCode, account.Platform == service.PlatformOpenAI && failoverErr.RequestScopedTransient)
+					if delay > 0 {
+						switchFields = append(switchFields, zap.Duration("qike_503_backoff", delay))
+					}
 					reqLog.Warn("openai_chat_completions.upstream_failover_switching", switchFields...)
+					if !qikeWaitForSwitch(c.Request.Context(), delay) {
+						return
+					}
 					continue
 				}
 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
