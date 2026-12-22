@@ -1,5 +1,5 @@
 diff --git a/backend/internal/handler/openai_chat_completions.go b/backend/internal/handler/openai_chat_completions.go
-index c3eacf4d01aa6e35b31be830d7fad0d082d5b3f5..4d1f296f6f28fb6acdd8b406bf86ba30d54bd7de 100644
+index 9948eaccef148c7b58e01a2bb04479f28974c2be..6462add4af367666e4195e65ace967c40e71b99b 100644
 --- a/backend/internal/handler/openai_chat_completions.go
 +++ b/backend/internal/handler/openai_chat_completions.go
 @@ -169,6 +169,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
@@ -10,7 +10,7 @@ index c3eacf4d01aa6e35b31be830d7fad0d082d5b3f5..4d1f296f6f28fb6acdd8b406bf86ba30
  	profitVetoCount := 0
  	failedAccountIDs := make(map[int64]struct{})
  	sameAccountRetryCount := make(map[int64]int)
-@@ -477,7 +478,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
+@@ -480,7 +481,14 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
  						zap.Int("switch_count", switchCount),
  						zap.Int("max_switches", maxAccountSwitches),
  					}, failoverErr)
@@ -24,20 +24,20 @@ index c3eacf4d01aa6e35b31be830d7fad0d082d5b3f5..4d1f296f6f28fb6acdd8b406bf86ba30
 +					}
  					continue
  				}
- 				h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
+ 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
 diff --git a/backend/internal/handler/openai_gateway_handler.go b/backend/internal/handler/openai_gateway_handler.go
-index 6609716b46ca6e697609ed66999ca02df54f6488..fcc46fde3151cd2179cfeb56f6f70a15ba9dc230 100644
+index 965045dfc6afa85839bc009bafd575bb52ced729..2bff825032e9a88da6d02b06ad1803caadd7cd7c 100644
 --- a/backend/internal/handler/openai_gateway_handler.go
 +++ b/backend/internal/handler/openai_gateway_handler.go
-@@ -725,6 +725,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
+@@ -732,6 +732,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
  
  	maxAccountSwitches := h.maxAccountSwitches
  	switchCount := 0
 +	var overloadPacer qikeOverloadPacer
+ 	videoCompatSkipCount := 0
+ 	const maxVideoCompatSkips = 64
  	firstOutputTimeoutSwitchCount := 0
- 	profitVetoCount := 0
- 	failedAccountIDs := make(map[int64]struct{})
-@@ -1226,7 +1227,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
+@@ -1259,7 +1260,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
  						failoverSwitchFields = append(failoverSwitchFields, zap.Int64p("proxy_id", account.ProxyID))
  					}
  					failoverSwitchFields = appendUpstreamRetryAfterField(failoverSwitchFields, failoverErr)
@@ -51,7 +51,7 @@ index 6609716b46ca6e697609ed66999ca02df54f6488..fcc46fde3151cd2179cfeb56f6f70a15
 +					}
  					continue
  				}
- 				if !shouldSkipOpenAIAccountFailureReport(c, err) {
+ 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
 diff --git a/backend/internal/handler/qike_overload.go b/backend/internal/handler/qike_overload.go
 new file mode 100644
 index 0000000000000000000000000000000000000000..4ff14dce97d6632ad4626ae0336a274b1b5f2630
