@@ -732,6 +732,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 
 	maxAccountSwitches := h.maxAccountSwitches
 	switchCount := 0
+	var overloadPacer qikeOverloadPacer
 	videoCompatSkipCount := 0
 	const maxVideoCompatSkips = 64
 	firstOutputTimeoutSwitchCount := 0
@@ -1261,7 +1262,14 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						failoverSwitchFields = append(failoverSwitchFields, zap.Int64p("proxy_id", account.ProxyID))
 					}
 					failoverSwitchFields = appendUpstreamRetryAfterField(failoverSwitchFields, failoverErr)
+					delay := overloadPacer.delay(c.Request.Context(), failoverErr.StatusCode, account.Platform == service.PlatformOpenAI && failoverErr.RequestScopedTransient)
+					if delay > 0 {
+						failoverSwitchFields = append(failoverSwitchFields, zap.Duration("qike_503_backoff", delay))
+					}
 					reqLog.Warn("openai.upstream_failover_switching", failoverSwitchFields...)
+					if !qikeWaitForSwitch(c.Request.Context(), delay) {
+						return
+					}
 					continue
 				}
 				if shouldReportOpenAIHTTPAccountFailure(c, err) {
