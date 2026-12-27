@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: false
 env:
   QIKE_FLOOR: aa5d53fe81509314f371d53e3b3aa6495ac88b00
-  QIKE_MESSAGES: a2aabcbefed0e7d82cd47a8ae605a25131e5ab4f8d7f5b7be0d18c5a0eb966e8
+  QIKE_MESSAGES: 7b6aadd9c659657bfa26a9679f1be1914fda082f40cfe8b27b3fdbc4d18e2996
   QIKE_OVERLOAD: d68ffb6b9229f1fcda0d3848c35a2c7e62d8cd19c93a882bd6cea9a7d9169eba
   QIKE_BLUEGREEN: 2076d1d6461e2ba6ff804adb5cbb9f2b0961b508590fb7c3bec458419afc0685
   QIKE_DISPLAY: c12296f982757c8d71fab22ecc0118c58f762e1c6b88bc3ce43c9ac2c92d153c
@@ -121,7 +121,7 @@ jobs:
         working-directory: backend
         run: |
           set -euo pipefail
-          go test -v -tags unit ./internal/handler ./internal/service ./internal/pkg/apicompat ./internal/pkg/openai ./internal/service/openai_ws_v2 -run 'TestNormalizeCodex|TestCodexCallOutputGate|Test.*PaymentAutoUnlock|Test.*CacheTTL|Test.*Qike|Test.*CacheUsage|Test.*GrokSearch' -count=1 | tee "$RUNNER_TEMP/qike-test.log"
+          go test -v -tags unit ./internal/handler ./internal/service ./internal/pkg/apicompat ./internal/pkg/openai ./internal/service/openai_ws_v2 -run 'TestNormalizeCodex|TestCodexCallOutputGate|Test.*PaymentAutoUnlock|Test.*CacheTTL|Test.*Qike|Test.*CacheUsage|Test.*GrokSearch|TestOpenAIImageOutputCounter' -count=1 | tee "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestNormalizeCodex' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: Test.*PaymentAutoUnlock' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestQikePlazaReference ' "$RUNNER_TEMP/qike-test.log"
@@ -129,6 +129,7 @@ jobs:
           grep -q '^--- PASS: TestQike503Backoff ' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestQikeBufferedTerminalReconstructsHostedOutputAndPreservesUsage ' "$RUNNER_TEMP/qike-test.log"
           grep -q '^--- PASS: TestQikeBlueGreen ' "$RUNNER_TEMP/qike-test.log"
+          grep -q '^--- PASS: TestQikeBufferedTerminalCountsImageAndPreservesUsage ' "$RUNNER_TEMP/qike-test.log"
           git diff --exit-code
       - name: Build and package the tested image
         run: |
