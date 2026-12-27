@@ -1,5 +1,5 @@
 diff --git a/backend/internal/service/openai_gateway_messages.go b/backend/internal/service/openai_gateway_messages.go
-index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be58f19a5f0 100644
+index 117fcfca93a19e574c07409631fdaf294f6a5cad..6ee70429cd795528ee6cbfbee62b24d815f7c223 100644
 --- a/backend/internal/service/openai_gateway_messages.go
 +++ b/backend/internal/service/openai_gateway_messages.go
 @@ -15,6 +15,7 @@ import (
@@ -10,7 +10,7 @@ index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be5
  	"github.com/Wei-Shaw/sub2api/internal/util/responseheaders"
  	"github.com/gin-gonic/gin"
  	"github.com/tidwall/gjson"
-@@ -845,6 +846,77 @@ func openAICompatTerminalResponse(event *apicompat.ResponsesStreamEvent, payload
+@@ -871,6 +872,77 @@ func openAICompatTerminalResponse(event *apicompat.ResponsesStreamEvent, payload
  	}
  }
  
@@ -88,7 +88,7 @@ index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be5
  func openAICompatBufferedPriorModel(event *apicompat.ResponsesStreamEvent) (string, bool) {
  	if event == nil || event.Response == nil || isOpenAICompatResponsesTerminalEvent(event.Type) {
  		return "", false
-@@ -1011,15 +1083,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
+@@ -1039,15 +1111,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
  						acc.ProcessEvent(&event)
  						recordPrior(&event)
  						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
@@ -103,9 +103,9 @@ index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be5
 -							}
 +							reconcileOpenAICompatTerminalUsage(&event, response, []byte(payload), &usage)
  							outputSlots.fillTerminalOutput(event.Type, response)
- 							return response, usage, acc, prior, event.Type, []byte(payload), nil
+ 							return response, usage, acc, prior, event.Type, []byte(payload), imageCounter, nil
  						}
-@@ -1063,15 +1127,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
+@@ -1092,15 +1156,7 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminalWithImages(
  			recordPrior(&event)
  
  			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
@@ -120,9 +120,9 @@ index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be5
 -				}
 +				reconcileOpenAICompatTerminalUsage(&event, response, []byte(payload), &usage)
  				outputSlots.fillTerminalOutput(event.Type, response)
- 				return response, usage, acc, prior, event.Type, []byte(payload), nil
+ 				return response, usage, acc, prior, event.Type, []byte(payload), imageCounter, nil
  			}
-@@ -1221,17 +1277,12 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
+@@ -1253,17 +1309,12 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
  		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(eventType) || isBareErrorEvent
  		if isTerminalEvent {
  			terminalEventType = eventType
@@ -138,10 +138,10 @@ index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be5
 -				}
  			}
 +			reconcileOpenAICompatTerminalUsage(&event, event.Response, []byte(payload), &usage)
- 			if eventType == "response.incomplete" {
+ 			if eventType == "response.incomplete" || IsOpenAIRefusalStreamEvent(eventType, []byte(payload)) {
  				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), resp.Header.Get("x-request-id"))
  			}
-@@ -1628,6 +1679,8 @@ func copyOpenAIUsageFromResponsesUsage(usage *apicompat.ResponsesUsage) OpenAIUs
+@@ -1670,6 +1721,8 @@ func copyOpenAIUsageFromResponsesUsage(usage *apicompat.ResponsesUsage) OpenAIUs
  	}
  	if usage.InputTokensDetails != nil {
  		result.CacheReadInputTokens = usage.InputTokensDetails.CachedTokens
@@ -152,10 +152,10 @@ index 2a3906d993ac8577688dec9eec967d76e319503f..5dd7126ae86307887c6f06210c358be5
  }
 diff --git a/backend/internal/service/qike_buffered_output_usage_merge_test.go b/backend/internal/service/qike_buffered_output_usage_merge_test.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..37d4f911da2f7cfde7d9fc960d2b90f29cb41a1e
+index 0000000000000000000000000000000000000000..89069c33001b9ca03c49f36f6ae2fc59180a7722
 --- /dev/null
 +++ b/backend/internal/service/qike_buffered_output_usage_merge_test.go
-@@ -0,0 +1,67 @@
+@@ -0,0 +1,94 @@
 +//go:build unit
 +
 +package service
@@ -200,9 +200,10 @@ index 0000000000000000000000000000000000000000..37d4f911da2f7cfde7d9fc960d2b90f2
 +				c, _ := gin.CreateTestContext(httptest.NewRecorder())
 +				c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 +				account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
-+				response, usage, acc, _, eventType, payload, err := (&OpenAIGatewayService{}).readOpenAICompatBufferedTerminal(
++				response, usage, acc, _, eventType, payload, images, err := (&OpenAIGatewayService{}).readOpenAICompatBufferedTerminalWithImages(
 +					bufferedHostedItemsSSEResponse(sse), c, account, "qike buffered test", "req-test")
 +				require.NoError(t, err)
++				require.Zero(t, images.Count())
 +				require.Equal(t, "response.completed", eventType)
 +				require.Contains(t, string(payload), "resp_1")
 +				require.NotNil(t, response)
@@ -221,5 +222,31 @@ index 0000000000000000000000000000000000000000..37d4f911da2f7cfde7d9fc960d2b90f2
 +				require.Equal(t, tc.cache, response.Usage.CacheCreationInputTokens)
 +			})
 +		}
++	}
++}
++
++func TestQikeBufferedTerminalCountsImageAndPreservesUsage(t *testing.T) {
++	gin.SetMode(gin.TestMode)
++	const item = `{"id":"ig_qike","type":"image_generation_call","result":"final-a","size":"7680x4320"}`
++	sse := bufferedItemsSSE(
++		bufferedHostedItemsCreated,
++		`{"type":"response.in_progress","response":{"usage":{"input_tokens":12000,"output_tokens":10,"input_tokens_details":{"cached_tokens":4000}}}}`,
++		`{"type":"response.output_item.done","output_index":0,"item":`+item+`}`,
++		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[`+item+`],"usage":{}}}`,
++	)
++	for _, data := range []string{sse, strings.TrimSuffix(sse, "\n\n")} {
++		c, _ := gin.CreateTestContext(httptest.NewRecorder())
++		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
++		account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Concurrency: 1}
++		response, usage, _, _, _, _, images, err := (&OpenAIGatewayService{}).readOpenAICompatBufferedTerminalWithImages(
++			bufferedHostedItemsSSEResponse(data), c, account, "qike image usage test", "req-image")
++		require.NoError(t, err)
++		require.NotNil(t, response)
++		require.NotNil(t, response.Usage)
++		require.Equal(t, 12000, response.Usage.InputTokens)
++		require.Equal(t, 10, usage.OutputTokens)
++		require.Equal(t, 4000, usage.CacheReadInputTokens)
++		require.Equal(t, 1, images.Count())
++		require.Equal(t, []string{"7680x4320"}, images.Sizes())
 +	}
 +}
