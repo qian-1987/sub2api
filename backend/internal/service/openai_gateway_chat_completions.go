@@ -299,6 +299,31 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 	logger.L().Debug("openai chat_completions: model mapping applied", logFields...)
 
+	responsesLite := account.IsOpenAI() && c != nil && c.Request != nil && isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader))
+	if responsesLite {
+		liteBody, changed, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(responsesBody, account)
+		if liteErr != nil {
+			param := "tools"
+			var validationErr *openAIResponsesLiteValidationError
+			if errors.As(liteErr, &validationErr) {
+				param = validationErr.param
+			}
+			setOpsUpstreamError(c, http.StatusBadRequest, liteErr.Error(), "")
+			if gatewaySSEStarted(c) {
+				writeGatewayCCError(c, http.StatusBadRequest, "invalid_request_error", liteErr.Error())
+			} else {
+				MarkResponseCommitted(c)
+				c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+					"type": "invalid_request_error", "message": liteErr.Error(), "param": param,
+				}})
+			}
+			return nil, liteErr
+		}
+		if changed {
+			responsesBody = liteBody
+		}
+	}
+
 	if account.UsesOpenAICodexProtocol() {
 		var reqBody map[string]any
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
@@ -308,6 +333,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{
 			SkipDefaultInstructions:             !isResponsesShape,
 			OmitPromotedSystemMessagesFromInput: !isResponsesShape && !isJSONObjectFormat,
+			ResponsesLite:                       responsesLite,
 		})
 		if codexResult.Error != nil {
 			MarkResponseCommitted(c)
@@ -1068,12 +1094,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 		isTerminalEvent := isOpenAICompatResponsesTerminalEvent(event.Type)
 		if isTerminalEvent {
 			terminalEventType = strings.TrimSpace(event.Type)
-			if event.Usage != nil {
-				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
-			}
-			if event.Response != nil && event.Response.Usage != nil {
-				usage = copyOpenAIUsageFromResponsesUsage(event.Response.Usage)
-			}
+			reconcileOpenAICompatTerminalUsage(&event, event.Response, []byte(payload), &usage)
 		}
 		if strings.TrimSpace(event.Type) == "response.incomplete" || IsOpenAIRefusalStreamEvent(event.Type, []byte(payload)) {
 			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), resp.Header.Get("x-request-id"))
